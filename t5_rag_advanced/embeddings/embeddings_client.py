@@ -1,7 +1,7 @@
 import json
 
 import requests
-from commons.constants import OPENAI_EMBEDDINGS_MODEL
+from commons.constants import OPENAI_EMBEDDINGS_MODEL, OPENAI_API_KEY, OPENAI_EMBEDDINGS_ENDPOINT
 
 
 
@@ -40,8 +40,29 @@ class EmbeddingsClient:
         # ---
         # Provide implementation that will generate embeddings for `inputs` list (don't forget about dimensions) with
         # Embedding model and return back a dict with indexed embeddings (key is index from input list and value vector list)
+        headers = {
+            "Authorization": f"Bearer {OPENAI_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        data = {
+            "input": inputs,
+            "model": OPENAI_EMBEDDINGS_MODEL,
+            "encoding_format": "float",
+            "dimensions": dimensions
+        }
+        response = requests.post(OPENAI_EMBEDDINGS_ENDPOINT, json=data, headers=headers)
+        response.raise_for_status()
+        response_data = response.json().get("data", [])
+        if print_response:
+            print(response.json())
+        embeddings = dict()
 
+        for embedding_info in response_data:
+            embedding_index = embedding_info.get("index")
+            embedding = embedding_info.get("embedding")
+            embeddings[embedding_index] = embedding
 
+        return embeddings
 # Hint:
 # Request:
 # curl https://api.openai.com/v1/embeddings \
