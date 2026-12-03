@@ -9,18 +9,25 @@ from openai import OpenAI
 from commons.constants import OPENAI_API_KEY, OPENAI_EMBEDDINGS_MODEL, OPENAI_LUNA_MODEL
 from t6_grounding.user_service_client import UserServiceClient
 
-#TODO:
-# Define SYSTEM_PROMPT - instructs the LLM to act as a RAG-powered assistant:
-#   - The user message contains two sections: RAG CONTEXT and USER QUESTION
-#   - Answer ONLY based on the provided RAG CONTEXT and conversation history
-#   - If no relevant information exists in RAG CONTEXT, state that the question cannot be answered
-SYSTEM_PROMPT = None
+SYSTEM_PROMPT = """You are a RAG-powered assistant that assists users with their questions about user information.
+            
+## Structure of User message:
+`RAG CONTEXT` - Retrieved documents relevant to the query.
+`USER QUESTION` - The user's actual question.
 
-#TODO:
-# Define USER_PROMPT template with two placeholders:
-#   - {context} - the retrieved user data
-#   - {query}   - the user's question
-USER_PROMPT = None
+## Instructions:
+- Use information from `RAG CONTEXT` as context when answering the `USER QUESTION`.
+- Cite specific sources when using information from the context.
+- Answer ONLY based on conversation history and RAG context.
+- If no relevant information exists in `RAG CONTEXT` or conversation history, state that you cannot answer the question.
+"""
+
+USER_PROMPT = """##RAG CONTEXT:
+{context}
+
+##USER QUESTION: 
+{query}"""
+
 
 
 def format_user_document(user: dict[str, Any]) -> str:
@@ -29,8 +36,13 @@ def format_user_document(user: dict[str, Any]) -> str:
     # - For each key-value pair in the user dict, add an indented "  key: value\n" line
     # - Add a blank line at the end
     # - Return the formatted string
-    raise NotImplementedError
+    result = "User:\n"
+    for key, value in user.items():
+        for key, value in user.items():
+            result += f" {key}: {value}"
+        result += "\n"
 
+    return result
 
 class UserRAG:
     def __init__(self, embeddings: OpenAIEmbeddings):
@@ -49,7 +61,16 @@ class UserRAG:
         #   and assign the result to self.vectorstore
         # - Print "✅ Vectorstore is ready."
         # - Return self
-        raise NotImplementedError
+        print("🔎 Loading all users...")
+        users = UserServiceClient().get_all_users()
+        print(f"Formatting {len(users)} user documents...")
+        documents = []
+        for user in users:
+            documents.append(Document(page_content=format_user_document(user)))
+        print(f"↗️ Creating embeddings and vectorstore for {len(documents)} documents...")
+        self.vectorstore = await self._create_vectorstore_with_batching(documents, batch_size=100)
+        print("✅ Vectorstore is ready.")
+        return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         pass
@@ -64,7 +85,28 @@ class UserRAG:
         #   - Otherwise, call final_vectorstore.merge_from(batch_vectorstore) to combine them
         # - If final_vectorstore is still None after all batches, raise Exception("All batches failed to process")
         # - Return the final merged vectorstore
-        raise NotImplementedError
+        batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
+        semaphore = asyncio.Semaphore(1)
+        tasks = [self._build_index(batch, semaphore) for batch in batches]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        final_vectorstore = None
+        for result in results:
+            if result is not None:
+                if final_vectorstore is None:
+                    final_vectorstore = result
+                else:
+                    print(result)
+                    final_vectorstore.merge_from(result)
+        
+        
+        if final_vectorstore is None:
+            raise Exception("All batches failed to process")
+
+        return final_vectorstore
+    
+    async def _build_index(self, batch, semaphore: asyncio.Semaphore):
+        async with semaphore:
+            return await FAISS.afrom_documents(batch, self.embeddings)
 
     async def retrieve_context(self, query: str, k: int = 10, score: float = 0.1) -> str:
         print("Retrieving context...")
@@ -75,19 +117,45 @@ class UserRAG:
         #   - Print f"Retrieved (Score: {relevance_score:.3f}): {doc.page_content}"
         # - Print a separator line of 100 "=" characters followed by "\n"
         # - Return all context_parts joined with "\n\n"
-        raise NotImplementedError
+        relevant_context = self.vectorstore.similarity_search_with_relevance_scores(query, k=k, score_threshold=score)
+        context_parts = []
+        for doc, relevance_score in relevant_context:
+            context_parts.append(doc.page_content)
+            print(f"Retrieved (Score: {relevance_score:.3f}): {doc.page_content}")
+            print("=" * 100, "\n")
+            
+
+        return "\n\n".join(context_parts)
 
     def augment_prompt(self, query: str, context: str) -> str:
         #TODO:
         # - Return USER_PROMPT formatted with context and query
-        raise NotImplementedError
+        return USER_PROMPT.format(context=context, query=query)
 
     def generate_answer(self, augmented_prompt: str) -> str:
         #TODO:
         # - Build a messages list with SYSTEM_PROMPT as system and augmented_prompt as user
         # - Call self._llm_client.chat.completions.create with model=OPENAI_LUNA_MODEL, temperature=0.0, reasoning_effort="none"
         # - Return the response content string (default to "" if None)
-        raise NotImplementedError
+        system_message = {
+            "role": "system",
+            "content": SYSTEM_PROMPT
+        }
+        user_input = {
+            "role": "user",
+            "content": augmented_prompt
+        }
+        messages = [system_message, user_input]
+
+        response = self._llm_client.chat.completions.create(
+            model=OPENAI_LUNA_MODEL,
+            temperature=0.0,
+            reasoning_effort="none",
+            messages=messages
+        )
+
+        content_answer = response.choices[0].message.content or ""
+        return content_answer
 
 
 async def main():
@@ -110,7 +178,10 @@ async def main():
             # - Call await rag.retrieve_context(user_question) and store in context
             # - Call rag.augment_prompt(user_question, context) and store in augmented_prompt
             # - Call rag.generate_answer(augmented_prompt) and print the answer
-            raise NotImplementedError
+            context = await rag.retrieve_context(user_question)
+            augmented_prompt = rag.augment_prompt(user_question, context)
+            answer = rag.generate_answer(augmented_prompt)
+            print(answer)
 
 
 asyncio.run(main())
